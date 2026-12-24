@@ -3,6 +3,7 @@ import { expectationEvidence } from "@/evaluate/expectations";
 // `deepeval/test_run/cache.py`. A result is reusable only when both the test
 // case content and the metric's configuration are unchanged.
 
+import { createHash } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
 import type { ZodType } from "zod";
@@ -24,6 +25,7 @@ interface MetricConfiguration {
   evaluationModel?: string;
   strictMode: boolean;
   includeReason: boolean;
+  toolCatalog?: string | null;
   criteria?: string | null;
   evaluationSteps?: string[] | null;
   evaluationParams?: string[] | null;
@@ -36,6 +38,7 @@ interface MetricConfiguration {
 
 /** Read off a metric without importing the metric classes into the cache. */
 interface MetricDefinition {
+  availableTools?: unknown[];
   criteria?: string;
   evaluationSteps?: string[];
   evaluationParams?: string[];
@@ -81,6 +84,12 @@ function readCache(): CacheFile {
   return loaded;
 }
 
+// Preserve call order without copying tool arguments or descriptions into the key.
+function toolFingerprint(tools?: unknown[]): string | null {
+  if (!tools?.length) return null;
+  return createHash("sha256").update(JSON.stringify(tools)).digest("hex");
+}
+
 /** Identity for a test case: every field a metric can read. */
 export function testCaseCacheKey(testCase: AnyTestCase): string {
   if (testCase.expectations)
@@ -93,6 +102,7 @@ export function testCaseCacheKey(testCase: AnyTestCase): string {
       turns: testCase.turns.map((turn) => ({
         role: turn.role,
         content: turn.content,
+        toolsCalled: toolFingerprint(turn.toolsCalled) ?? undefined,
         retrievalContext: resolveRetrievalContext(turn.retrievalContext),
       })),
       scenario: testCase.scenario,
@@ -134,6 +144,11 @@ function metricConfiguration(metric: BaseMetricCore): MetricConfiguration {
     evaluationModel: metric.evaluationModel,
     strictMode: metric.strictMode,
     includeReason: metric.includeReason,
+    // Older entries cannot tell an omitted catalog from a populated one.
+    toolCatalog:
+      "availableTools" in definition
+        ? toolFingerprint(definition.availableTools)
+        : undefined,
     criteria: definition.criteria ?? null,
     evaluationSteps:
       definition.criteria == null ? (definition.evaluationSteps ?? null) : null,
@@ -164,6 +179,7 @@ function sameConfiguration(
     a.evaluationModel === b.evaluationModel &&
     a.strictMode === b.strictMode &&
     a.includeReason === b.includeReason &&
+    a.toolCatalog === b.toolCatalog &&
     sameValue(a.criteria, b.criteria) &&
     sameValue(a.evaluationSteps, b.evaluationSteps) &&
     sameValue(a.evaluationParams, b.evaluationParams) &&
